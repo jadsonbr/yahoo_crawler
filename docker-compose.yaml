@@ -1,0 +1,162 @@
+# Yahoo Finance Crawler - Docker Compose Configuration
+# 
+# Usage:
+#   docker compose run --rm crawler --region Argentina
+#   docker compose run --rm crawler --region Brazil --output brazil.csv
+#   docker compose up crawler-dev  # Development with hot reload
+
+services:
+  # =============================================================================
+  # Production Crawler Service
+  # =============================================================================
+  crawler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yahoo-finance-crawler:latest
+    container_name: yahoo-crawler
+    
+    # Mount output directory for persistent results
+    volumes:
+      - ./output:/app/output:rw
+    
+    # Environment configuration
+    environment:
+      - CRAWLER_HEADLESS=true
+      - CRAWLER_BROWSER_TIMEOUT=30
+      - CRAWLER_MAX_RETRIES=3
+      - CRAWLER_SCROLL_PAUSE=1.0
+      - CRAWLER_OUTPUT_DIR=/app/output
+      - CRAWLER_LOG_LEVEL=INFO
+      - CRAWLER_LOG_JSON=false
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    
+    # Network configuration
+    networks:
+      - crawler-network
+    
+    # Override default command (pass region via command line)
+    # Example: docker compose run crawler --region Argentina
+    command: ["--help"]
+
+  # =============================================================================
+  # Development Service with Source Mounting
+  # =============================================================================
+  crawler-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    image: yahoo-finance-crawler:dev
+    container_name: yahoo-crawler-dev
+    
+    volumes:
+      # Mount source code for development
+      - ./src:/app/src:ro
+      - ./output:/app/output:rw
+      - ./tests:/app/tests:ro
+    
+    environment:
+      - CRAWLER_HEADLESS=true
+      - CRAWLER_LOG_LEVEL=DEBUG
+      - CRAWLER_LOG_JSON=false
+    
+    networks:
+      - crawler-network
+    
+    # Keep container running for interactive development
+    stdin_open: true
+    tty: true
+    
+    command: ["--help"]
+
+  # =============================================================================
+  # Test Runner Service
+  # =============================================================================
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    image: yahoo-finance-crawler:test
+    container_name: yahoo-crawler-test
+    
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./htmlcov:/app/htmlcov:rw
+    
+    working_dir: /app
+    
+    environment:
+      - CRAWLER_LOG_LEVEL=WARNING
+    
+    networks:
+      - crawler-network
+    
+    entrypoint: ["python", "-m", "pytest"]
+    command: ["tests/", "-v", "--cov=src/yahoo_crawler", "--cov-report=html:htmlcov"]
+
+  # =============================================================================
+  # Selenium Grid Hub (for scaling)
+  # =============================================================================
+  selenium-hub:
+    image: selenium/hub:4.15.0
+    container_name: selenium-hub
+    ports:
+      - "4442:4442"
+      - "4443:4443"
+      - "4444:4444"
+    networks:
+      - crawler-network
+    profiles:
+      - grid
+
+  # =============================================================================
+  # Selenium Chrome Node (for scaling)
+  # =============================================================================
+  chrome-node:
+    image: selenium/node-chrome:4.15.0
+    container_name: chrome-node
+    depends_on:
+      - selenium-hub
+    environment:
+      - SE_EVENT_BUS_HOST=selenium-hub
+      - SE_EVENT_BUS_PUBLISH_PORT=4442
+      - SE_EVENT_BUS_SUBSCRIBE_PORT=4443
+      - SE_NODE_MAX_SESSIONS=4
+      - SE_NODE_OVERRIDE_MAX_SESSIONS=true
+    shm_size: 2gb
+    networks:
+      - crawler-network
+    profiles:
+      - grid
+    deploy:
+      replicas: 2
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  crawler-network:
+    driver: bridge
+
+# =============================================================================
+# Volumes (for persistent data)
+# =============================================================================
+volumes:
+  output-data:
+    driver: local
